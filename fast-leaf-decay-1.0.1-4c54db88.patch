@@ -1,0 +1,646 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+new file mode 100644
+index 0000000..fba3f8f
+--- /dev/null
++++ b/CHANGELOG.md
+@@ -0,0 +1,19 @@
++# Changelog
++
++## 1.0.1
++
++**Fixed:** trees growing next to each other no longer stop each other's leaves from falling.
++
++The 1.0.0 build decided with a distance test: a leaf fell only if no log stood within 6 blocks of it. With trees side by side, every leaf had a neighbour's log nearby, so nothing fell at all and you had to chop every tree in the row before the leaves came down. That was worse than vanilla.
++
++The walk is now per tree. It starts at the leaves touching the log you broke and moves through leaf blocks only, and it refuses to enter a leaf that is still within four leaf-to-leaf steps of a standing log, because that leaf belongs to a tree that is still there. A neighbouring tree keeps its canopy because its own trunk stops the walk, however close the two canopies are.
++
++- `decay_mode` still works. `unsupported` (default) clears the canopy once the trunk is gone; `tree` clears it even while the trunk stands, without touching the tree next door.
++- `log_search_radius` is no longer used and was removed from the config template. An old config file still loads and the key is ignored.
++- Player-placed (`persistent`) leaves are still never broken, and they now stop the walk instead of letting it pass through.
++- If a tree is chopped from the top down, the last log broken sits at the bottom with no leaves on it, so the walk looks up the column the trunk stood in, up to 24 blocks, to find the canopy.
++- The leaf cap (`max_leaves`, 500 by default) still applies, so a huge canopy cannot stall the server.
++
++## 1.0.0
++
++First release. Leaves of a chopped tree clear in the same tick, with normal drops.
+diff --git a/README.md b/README.md
+index 803f065..0bc22ae 100644
+--- a/README.md
++++ b/README.md
+@@ -4,10 +4,10 @@ A small server-side Fabric mod for **Minecraft 1.21.11** that clears a tree's le
+ 
+ ## What it does
+ 
+-- **Instant canopy clearing:** break the last log holding a tree up and its leaves are gone in the same tick, not over the next few minutes.
++- **Instant canopy clearing:** chop a tree's trunk and its leaves are gone in the same tick, not over the next few minutes.
++- **One tree at a time:** the mod follows the tree you chopped through that tree's own leaves. A tree growing right next to it, canopies touching, keeps its leaves.
+ - **Normal drops:** leaves drop what they normally drop, including the leaf block itself if you are holding shears. Nothing is deleted.
+-- **Other trees are safe:** a neighbouring tree that still has a log near its leaves keeps its leaves. Only the tree you chopped is affected.
+-- **Standing trees keep their leaves:** breaking one log in the middle of a tree does not strip the canopy. Leaves only fall once no log is close enough to hold them up, which is exactly when vanilla would decay them, just immediately.
++- **Standing trees keep their leaves:** breaking one log in the middle of a tree does not strip the canopy. Leaves only fall once the trunk holding them up is gone, which is exactly when vanilla would decay them, just immediately.
+ - **Player-placed leaves stay:** leaves with `persistent=true` are never touched.
+ - **Server-side:** it runs on the logical server only, so it works in single player and on a dedicated server, and clients do not need it installed.
+ 
+@@ -22,21 +22,28 @@ A small server-side Fabric mod for **Minecraft 1.21.11** that clears a tree's le
+ 
+ ### Steps
+ 
+-1. Download `fast-leaf-decay-1.0.0.jar` from the **Releases** page (skip the `-sources.jar`).
+-2. Put `fast-leaf-decay-1.0.0.jar` and **Fabric API** into your Minecraft `mods/` folder.
++1. Download `fast-leaf-decay-1.0.1.jar` from the **Releases** page (skip the `-sources.jar`).
++2. Put `fast-leaf-decay-1.0.1.jar` and **Fabric API** into your Minecraft `mods/` folder.
+ 3. Launch Minecraft with your Fabric 1.21.11 profile.
+ 
+ ## How it works
+ 
+ When a player breaks a log, the mod:
+ 
+-1. Walks the trunk the log belonged to (up to 512 logs) to learn which tree this is.
+-2. Picks the leaves touching that trunk or the broken log and flood-fills the canopy from them, capped at 500 leaves so a giant tree can never stall the server.
+-3. Reads the logs in the area the canopy covers, once, and checks each leaf against them.
+-4. Breaks the leaves that no longer have a log within 6 blocks, dropping their normal loot.
++1. Walks the logs still attached to the broken one (up to 512) to see what is left of that tree. If a log of the same tree still stands next to the break, the canopy is still held up and nothing happens. That is the answer vanilla gives, only instant.
++2. Starts from the leaves touching the broken log. If the tree was chopped from the top down, so the last log broken has no leaves on it, it looks up the column the trunk stood in, up to 24 blocks, and starts from the first leaves it finds there.
++3. Walks from those leaves through leaf blocks only, capped at `max_leaves` (500 by default) so a giant tree can never stall the server.
++4. Never steps into a leaf that is still within four leaf-to-leaf steps of a log that is standing, because that leaf belongs to a tree that is still there. Measuring the reach along a chain of leaves, instead of through the air, is what keeps the tree next door safe however close it grows, and it is why the mod no longer has to guess with a distance check.
++5. Breaks the leaves the walk collected, dropping their normal loot. `persistent` leaves are skipped, and they also stop the walk instead of letting it pass through.
+ 
+ Everything happens in the same tick as the block break, on the server thread.
+ 
++### Known limits
++
++- A canopy bigger than `max_leaves` is only partly cleared in that tick. The rest goes with normal random-tick decay.
++- Leaves that are still within reach of a neighbouring trunk stay, because that trunk is holding them up. When two canopies grow into each other the leaves between the two trunks cannot be told apart, so the ones near the neighbour stay and the rest of your tree comes down.
++- Only the tree whose log you broke is walked. A floating clump of leaves with no log anywhere near it is left to vanilla.
++
+ ## Configuration
+ 
+ The first launch writes `config/fast-leaf-decay.properties`:
+@@ -48,16 +55,28 @@ enabled=true
+ # How many leaves a single broken log may clear at once.
+ max_leaves=500
+ 
+-# How close a log has to be to keep a leaf alive, in blocks.
+-# 6 matches vanilla's own leaf distance.
+-log_search_radius=6
+-
+ # unsupported = only leaves that nothing holds up any more fall (vanilla behaviour, instantly)
+ # tree        = every leaf of the broken tree falls, even while its trunk still stands
+ decay_mode=unsupported
+ ```
+ 
+-Set `decay_mode=tree` if you would rather the whole canopy of the tree you touched disappear immediately, even while its trunk is still standing.
++Set `decay_mode=tree` if you would rather the whole canopy of the tree you touched disappear immediately, even while its trunk is still standing. The tree next door is still safe in that mode: only logs belonging to the tree you touched stop the walk.
++
++`log_search_radius` from 1.0.0 is gone, because there is no distance check any more. An old config file still loads; that line is ignored and the mod says so in the log once.
++
++## Project layout
++
++Every mod in this account uses the same split, so a new project starts from a known shape:
++
++```
++src/main/java        shared and server-side code: everything a dedicated server needs
++src/main/resources   fabric.mod.json, assets, data
++src/client/java      client-only code: rendering, screens, key bindings, HUD
++```
++
++Fabric Loom's split environment source sets are on (`loom { splitEnvironmentSourceSets() }` in `build.gradle`), and `fabric.mod.json` declares a `main` entrypoint for the shared side and a `client` entrypoint for the client side. The client entrypoint only loads on a client, so a dedicated server never touches it.
++
++This mod does all of its work on the server, so `src/client/java` holds one empty initializer and nothing else. That is on purpose: the folder exists so the next feature that needs the client has somewhere to go.
+ 
+ ## Building from source
+ 
+@@ -68,7 +87,11 @@ The project uses **Official Mojang Mappings** on Fabric Loom and targets **Java
+ ./gradlew build
+ ```
+ 
+-The jar lands in `build/libs/fast-leaf-decay-1.0.0.jar`.
++The jar lands in `build/libs/fast-leaf-decay-1.0.1.jar`.
++
++## Changelog
++
++See [CHANGELOG.md](CHANGELOG.md).
+ 
+ ## License
+ 
+diff --git a/build.gradle b/build.gradle
+index dbddb2b..cec2424 100644
+--- a/build.gradle
++++ b/build.gradle
+@@ -6,6 +6,19 @@ plugins {
+ version = project.version
+ group = project.group
+ 
++loom {
++	// Shared and server-side code lives in src/main/java, client-only code in
++	// src/client/java. Every mod in this account uses this layout.
++	splitEnvironmentSourceSets()
++
++	mods {
++		"fast-leaf-decay" {
++			sourceSet sourceSets.main
++			sourceSet sourceSets.client
++		}
++	}
++}
++
+ base {
+ 	archivesName = "fast-leaf-decay"
+ }
+diff --git a/gradle.properties b/gradle.properties
+index 7ff644f..0a95dc3 100644
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -10,7 +10,7 @@ loader_version=0.20.1
+ loom_version=1.20-SNAPSHOT
+ 
+ # Mod Properties
+-version=1.0.0
++version=1.0.1
+ group=hamadamp4.fastleafdecay
+ 
+ # Dependencies
+diff --git a/src/client/java/hamadamp4/fastleafdecay/client/FastLeafDecayClient.java b/src/client/java/hamadamp4/fastleafdecay/client/FastLeafDecayClient.java
+new file mode 100644
+index 0000000..a926d7e
+--- /dev/null
++++ b/src/client/java/hamadamp4/fastleafdecay/client/FastLeafDecayClient.java
+@@ -0,0 +1,19 @@
++package hamadamp4.fastleafdecay.client;
++
++import hamadamp4.fastleafdecay.FastLeafDecay;
++import net.fabricmc.api.ClientModInitializer;
++
++/**
++ * Client entrypoint.
++ *
++ * Fast Leaf Decay does all of its work on the logical server, so there is nothing
++ * for the client to set up. This class exists so client-only code has a home of its
++ * own in src/client/java, and so the split stays obvious for the next feature that
++ * really does need the client.
++ */
++public class FastLeafDecayClient implements ClientModInitializer {
++	@Override
++	public void onInitializeClient() {
++		FastLeafDecay.LOGGER.debug("Fast Leaf Decay: client side has nothing to set up, the mod runs on the server");
++	}
++}
+diff --git a/src/main/java/hamadamp4/fastleafdecay/FastLeafDecay.java b/src/main/java/hamadamp4/fastleafdecay/FastLeafDecay.java
+index 2e02861..eaa238b 100644
+--- a/src/main/java/hamadamp4/fastleafdecay/FastLeafDecay.java
++++ b/src/main/java/hamadamp4/fastleafdecay/FastLeafDecay.java
+@@ -33,7 +33,6 @@ public class FastLeafDecay implements ModInitializer {
+ 
+ 	private static boolean enabled = true;
+ 	private static int maxLeaves = 500;
+-	private static int logSearchRadius = 6;
+ 	private static boolean wholeTreeMode = false;
+ 
+ 	@Override
+@@ -41,10 +40,9 @@ public class FastLeafDecay implements ModInitializer {
+ 		loadConfig();
+ 		PlayerBlockBreakEvents.AFTER.register(FastLeafDecay::onBlockBroken);
+ 		LOGGER.info(
+-			"Fast Leaf Decay ready (enabled={}, max_leaves={}, log_search_radius={}, decay_mode={})",
++			"Fast Leaf Decay ready (enabled={}, max_leaves={}, decay_mode={})",
+ 			enabled,
+ 			maxLeaves,
+-			logSearchRadius,
+ 			wholeTreeMode ? "tree" : "unsupported"
+ 		);
+ 	}
+@@ -54,7 +52,7 @@ public class FastLeafDecay implements ModInitializer {
+ 			return;
+ 		}
+ 
+-		LeafDecayHandler.onLogBroken(world, player, pos, state, maxLeaves, logSearchRadius, wholeTreeMode);
++		LeafDecayHandler.onLogBroken(world, player, pos, state, maxLeaves, wholeTreeMode);
+ 	}
+ 
+ 	/**
+@@ -80,8 +78,13 @@ public class FastLeafDecay implements ModInitializer {
+ 
+ 		enabled = readBoolean(properties, "enabled", enabled);
+ 		maxLeaves = readInt(properties, "max_leaves", maxLeaves, 1, 20_000);
+-		logSearchRadius = readInt(properties, "log_search_radius", logSearchRadius, 1, 16);
+ 		wholeTreeMode = "tree".equalsIgnoreCase(properties.getProperty("decay_mode", "unsupported").trim());
++
++		// log_search_radius from 1.0.0 is gone: the walk follows the tree itself now.
++		// An old config file still loads, the key is simply ignored.
++		if (properties.containsKey("log_search_radius")) {
++			LOGGER.info("log_search_radius is no longer used and can be removed from {}", CONFIG_FILE_NAME);
++		}
+ 	}
+ 
+ 	private static void writeDefaultConfig(Path configPath) {
+@@ -96,10 +99,6 @@ public class FastLeafDecay implements ModInitializer {
+ 			# A bigger tree than this finishes with normal random-tick decay.
+ 			max_leaves=500
+ 
+-			# How close a log has to be to keep a leaf alive, in blocks.
+-			# 6 matches vanilla's own leaf distance.
+-			log_search_radius=6
+-
+ 			# unsupported = only leaves that nothing holds up any more fall (vanilla behaviour, instantly)
+ 			# tree        = every leaf of the broken tree falls, even while its trunk still stands
+ 			decay_mode=unsupported
+diff --git a/src/main/java/hamadamp4/fastleafdecay/LeafDecayHandler.java b/src/main/java/hamadamp4/fastleafdecay/LeafDecayHandler.java
+index 37795dd..eebbd36 100644
+--- a/src/main/java/hamadamp4/fastleafdecay/LeafDecayHandler.java
++++ b/src/main/java/hamadamp4/fastleafdecay/LeafDecayHandler.java
+@@ -1,6 +1,7 @@
+ package hamadamp4.fastleafdecay;
+ 
+ import net.minecraft.core.BlockPos;
++import net.minecraft.core.Direction;
+ import net.minecraft.tags.BlockTags;
+ import net.minecraft.world.entity.player.Player;
+ import net.minecraft.world.item.ItemStack;
+@@ -11,32 +12,52 @@ import net.minecraft.world.level.block.state.BlockState;
+ 
+ import java.util.ArrayDeque;
+ import java.util.ArrayList;
++import java.util.HashMap;
+ import java.util.HashSet;
+ import java.util.List;
++import java.util.Map;
+ import java.util.Queue;
+ import java.util.Set;
+ 
+ /**
+- * Finds the leaves that belong to the tree that was just chopped and breaks the
+- * ones nothing holds up any more.
++ * Clears the canopy of the tree whose trunk was just chopped.
++ *
++ * The walk is per tree. It starts at the leaves touching the broken log and only
++ * moves through leaf blocks, and it stops at any leaf that is still within reach
++ * of a log that is standing: that leaf belongs to a tree that is still there.
++ * Measuring that reach by a chain of leaves rather than by plain distance is what
++ * keeps a neighbouring tree's canopy safe, however close the two trees grow.
+  *
+  * Everything is done in the same tick as the block break, on the server, with hard
+  * caps on how many blocks are visited so a giant tree can never stall the game.
+  */
+ public final class LeafDecayHandler {
+-	/** Hard cap on logs walked while tracing the tree. */
++	/** Hard cap on logs walked while tracing the tree the broken log belonged to. */
+ 	private static final int MAX_TREE_LOGS = 512;
+-	/** How far from a log a leaf can sit and still count as that tree's leaf. */
+-	private static final int SEED_REACH = 2;
+-	/** Entry points for the leaf flood fill are capped; they all sit in the same canopy. */
++	/** Hard cap on entry points for the leaf walk; they all sit in the same canopy. */
+ 	private static final int MAX_SEEDS = 128;
++	/** How far above a broken log the walk looks for a canopy that does not touch the break. */
++	private static final int MAX_CANOPY_CLIMB = 24;
++	/** Horizontal reach of that upward search; a trunk is 1x1 or 2x2, so one block is enough. */
++	private static final int CLIMB_RADIUS = 1;
++	/**
++	 * How many leaf-to-leaf steps from a standing log still count as that log holding
++	 * the leaf up. Vanilla lets a leaf live up to 6 steps from a log; 4 is the point
++	 * where a neighbouring tree's whole canopy stays protected without leaving most of
++	 * the chopped tree standing.
++	 */
++	private static final int SUPPORT_STEPS = 4;
++	/** Box scanned for standing logs around the break: horizontal reach, below, above. */
++	private static final int SUPPORT_BOX = 8;
++	private static final int SUPPORT_BOX_DOWN = 4;
++	private static final int SUPPORT_BOX_UP = 20;
+ 
+ 	private static final ThreadLocal<Boolean> BUSY = ThreadLocal.withInitial(() -> Boolean.FALSE);
+ 
+ 	private LeafDecayHandler() {
+ 	}
+ 
+-	public static void onLogBroken(Level level, Player player, BlockPos pos, BlockState state, int maxLeaves, int logSearchRadius, boolean wholeTreeMode) {
++	public static void onLogBroken(Level level, Player player, BlockPos pos, BlockState state, int maxLeaves, boolean wholeTreeMode) {
+ 		if (!state.is(BlockTags.LOGS)) {
+ 			return;
+ 		}
+@@ -49,7 +70,7 @@ public final class LeafDecayHandler {
+ 		BUSY.set(Boolean.TRUE);
+ 
+ 		try {
+-			decay(level, player, pos, maxLeaves, logSearchRadius, wholeTreeMode);
++			decay(level, player, pos, maxLeaves, wholeTreeMode);
+ 		} catch (RuntimeException e) {
+ 			FastLeafDecay.LOGGER.warn("Fast Leaf Decay could not process the tree at {}", pos, e);
+ 		} finally {
+@@ -57,35 +78,32 @@ public final class LeafDecayHandler {
+ 		}
+ 	}
+ 
+-	private static void decay(Level level, Player player, BlockPos brokenLog, int maxLeaves, int logSearchRadius, boolean wholeTreeMode) {
++	private static void decay(Level level, Player player, BlockPos brokenLog, int maxLeaves, boolean wholeTreeMode) {
+ 		Set<BlockPos> treeLogs = collectTreeLogs(level, brokenLog);
+-		List<BlockPos> seeds = collectLeafSeeds(level, brokenLog, treeLogs);
+ 
+-		if (seeds.isEmpty()) {
++		if (!wholeTreeMode && !treeLogs.isEmpty()) {
++			// Another log of this same tree still stands next to the break, so the
++			// canopy is still held up. Vanilla would not drop these leaves either.
+ 			return;
+ 		}
+ 
+-		Set<BlockPos> leaves = floodFillLeaves(level, seeds, maxLeaves);
++		Set<BlockPos> heldUp = collectHeldUpLeaves(level, brokenLog, treeLogs);
++		List<BlockPos> seeds = collectSeeds(level, brokenLog, treeLogs, heldUp, wholeTreeMode);
+ 
+-		if (leaves.isEmpty()) {
++		if (seeds.isEmpty()) {
+ 			return;
+ 		}
+ 
+-		List<BlockPos> nearbyLogs = collectLogsAround(level, leaves, logSearchRadius);
++		Set<BlockPos> leaves = walkCanopy(level, seeds, maxLeaves, heldUp);
+ 
+-		if (wholeTreeMode) {
+-			// The broken tree's own trunk no longer counts as support.
+-			nearbyLogs.removeIf(log -> treeLogs.contains(log) || log.equals(brokenLog));
++		if (leaves.isEmpty()) {
++			return;
+ 		}
+ 
+ 		int broken = 0;
+ 
+-		for (BlockPos leafPos : leaves) {
+-			if (isHeldUp(leafPos, nearbyLogs, logSearchRadius)) {
+-				continue;
+-			}
+-
+-			if (breakLeaf(level, player, leafPos)) {
++		for (BlockPos leaf : leaves) {
++			if (breakLeaf(level, player, leaf)) {
+ 				broken++;
+ 			}
+ 		}
+@@ -95,7 +113,7 @@ public final class LeafDecayHandler {
+ 		}
+ 	}
+ 
+-	/** Walks the trunk that the broken log belonged to. */
++	/** Walks the logs still attached to the broken one, i.e. what is left of this tree. */
+ 	private static Set<BlockPos> collectTreeLogs(Level level, BlockPos start) {
+ 		Set<BlockPos> logs = new HashSet<>();
+ 		Set<BlockPos> seen = new HashSet<>();
+@@ -132,35 +150,104 @@ public final class LeafDecayHandler {
+ 		return logs;
+ 	}
+ 
+-	/** Leaves touching the broken log or its trunk are where the flood fill starts. */
+-	private static List<BlockPos> collectLeafSeeds(Level level, BlockPos brokenLog, Set<BlockPos> treeLogs) {
++	/**
++	 * Every leaf within {@link #SUPPORT_STEPS} leaf-to-leaf steps of a log that is still
++	 * standing and is not part of the chopped tree. Those leaves belong to a tree that is
++	 * still there, so the walk neither enters them nor breaks them.
++	 */
++	private static Set<BlockPos> collectHeldUpLeaves(Level level, BlockPos brokenLog, Set<BlockPos> ownLogs) {
++		Map<BlockPos, Integer> steps = new HashMap<>();
++		Queue<BlockPos> queue = new ArrayDeque<>();
++
++		BlockPos min = brokenLog.offset(-SUPPORT_BOX, -SUPPORT_BOX_DOWN, -SUPPORT_BOX);
++		BlockPos max = brokenLog.offset(SUPPORT_BOX, SUPPORT_BOX_UP, SUPPORT_BOX);
++
++		for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
++			if (!level.hasChunkAt(pos)) {
++				continue;
++			}
++
++			if (!level.getBlockState(pos).is(BlockTags.LOGS) || ownLogs.contains(pos)) {
++				continue;
++			}
++
++			for (Direction direction : Direction.values()) {
++				BlockPos leaf = pos.relative(direction).immutable();
++
++				if (steps.containsKey(leaf) || !level.hasChunkAt(leaf) || !isLeaf(level.getBlockState(leaf))) {
++					continue;
++				}
++
++				steps.put(leaf, 1);
++				queue.add(leaf);
++			}
++		}
++
++		while (!queue.isEmpty()) {
++			BlockPos current = queue.poll();
++			int distance = steps.get(current);
++
++			if (distance >= SUPPORT_STEPS) {
++				continue;
++			}
++
++			for (Direction direction : Direction.values()) {
++				BlockPos next = current.relative(direction).immutable();
++
++				if (steps.containsKey(next) || !level.hasChunkAt(next)) {
++					continue;
++				}
++
++				if (isLeaf(level.getBlockState(next))) {
++					steps.put(next, distance + 1);
++					queue.add(next);
++				}
++			}
++		}
++
++		return steps.keySet();
++	}
++
++	private static List<BlockPos> collectSeeds(Level level, BlockPos brokenLog, Set<BlockPos> treeLogs, Set<BlockPos> heldUp, boolean wholeTreeMode) {
+ 		List<BlockPos> seeds = new ArrayList<>();
+ 		Set<BlockPos> seen = new HashSet<>();
+ 
+-		addSeedsAround(level, brokenLog, seeds, seen);
++		addSeedsAround(level, brokenLog, heldUp, seeds, seen);
+ 
+-		for (BlockPos log : treeLogs) {
+-			if (seeds.size() >= MAX_SEEDS) {
+-				break;
++		if (wholeTreeMode) {
++			// In this mode the trunk still stands, so the canopy can sit away from the break.
++			for (BlockPos log : treeLogs) {
++				if (seeds.size() >= MAX_SEEDS) {
++					break;
++				}
++
++				addSeedsAround(level, log, heldUp, seeds, seen);
+ 			}
++		}
+ 
+-			addSeedsAround(level, log, seeds, seen);
++		if (seeds.isEmpty()) {
++			climbToCanopy(level, brokenLog, heldUp, seeds, seen);
+ 		}
+ 
+ 		return seeds;
+ 	}
+ 
+-	private static void addSeedsAround(Level level, BlockPos center, List<BlockPos> seeds, Set<BlockPos> seen) {
+-		for (int dx = -SEED_REACH; dx <= SEED_REACH; dx++) {
+-			for (int dy = -SEED_REACH; dy <= SEED_REACH; dy++) {
+-				for (int dz = -SEED_REACH; dz <= SEED_REACH; dz++) {
++	/** Adds the leaves touching {@code center}, skipping any a standing log still holds up. */
++	private static void addSeedsAround(Level level, BlockPos center, Set<BlockPos> heldUp, List<BlockPos> seeds, Set<BlockPos> seen) {
++		for (int dx = -1; dx <= 1; dx++) {
++			for (int dy = -1; dy <= 1; dy++) {
++				for (int dz = -1; dz <= 1; dz++) {
++					if (dx == 0 && dy == 0 && dz == 0) {
++						continue;
++					}
++
+ 					BlockPos pos = center.offset(dx, dy, dz);
+ 
+ 					if (!seen.add(pos) || !level.hasChunkAt(pos)) {
+ 						continue;
+ 					}
+ 
+-					if (isLeaf(level.getBlockState(pos))) {
++					if (isLooseLeaf(level, pos, heldUp)) {
+ 						seeds.add(pos);
+ 					}
+ 				}
+@@ -168,8 +255,37 @@ public final class LeafDecayHandler {
+ 		}
+ 	}
+ 
+-	/** Walks the canopy from the seeds, capped so a huge tree stays cheap. */
+-	private static Set<BlockPos> floodFillLeaves(Level level, List<BlockPos> seeds, int maxLeaves) {
++	/**
++	 * A tree chopped from the top down ends with its lowest log, which no leaf
++	 * touches. Look straight up the column the trunk stood in, one level at a time,
++	 * and start from the first leaves found there.
++	 */
++	private static void climbToCanopy(Level level, BlockPos brokenLog, Set<BlockPos> heldUp, List<BlockPos> seeds, Set<BlockPos> seen) {
++		for (int dy = 1; dy <= MAX_CANOPY_CLIMB; dy++) {
++			BlockPos center = brokenLog.above(dy);
++
++			for (int dx = -CLIMB_RADIUS; dx <= CLIMB_RADIUS; dx++) {
++				for (int dz = -CLIMB_RADIUS; dz <= CLIMB_RADIUS; dz++) {
++					BlockPos pos = center.offset(dx, 0, dz);
++
++					if (!seen.add(pos) || !level.hasChunkAt(pos)) {
++						continue;
++					}
++
++					if (isLooseLeaf(level, pos, heldUp)) {
++						seeds.add(pos);
++					}
++				}
++			}
++
++			if (!seeds.isEmpty()) {
++				return;
++			}
++		}
++	}
++
++	/** Walks the canopy from the seeds through leaf blocks only, capped so a huge tree stays cheap. */
++	private static Set<BlockPos> walkCanopy(Level level, List<BlockPos> seeds, int maxLeaves, Set<BlockPos> heldUp) {
+ 		Set<BlockPos> leaves = new HashSet<>();
+ 		Set<BlockPos> seen = new HashSet<>();
+ 		Queue<BlockPos> queue = new ArrayDeque<>();
+@@ -197,7 +313,7 @@ public final class LeafDecayHandler {
+ 							continue;
+ 						}
+ 
+-						if (isLeaf(level.getBlockState(next))) {
++						if (isLooseLeaf(level, next, heldUp)) {
+ 							queue.add(next);
+ 						}
+ 					}
+@@ -208,64 +324,21 @@ public final class LeafDecayHandler {
+ 		return leaves;
+ 	}
+ 
+-	/**
+-	 * One pass over the box the canopy covers, widened by the search radius, so the
+-	 * support test per leaf is a short list lookup instead of thousands of block reads.
+-	 */
+-	private static List<BlockPos> collectLogsAround(Level level, Set<BlockPos> leaves, int radius) {
+-		int minX = Integer.MAX_VALUE;
+-		int minY = Integer.MAX_VALUE;
+-		int minZ = Integer.MAX_VALUE;
+-		int maxX = Integer.MIN_VALUE;
+-		int maxY = Integer.MIN_VALUE;
+-		int maxZ = Integer.MIN_VALUE;
+-
+-		for (BlockPos pos : leaves) {
+-			minX = Math.min(minX, pos.getX());
+-			minY = Math.min(minY, pos.getY());
+-			minZ = Math.min(minZ, pos.getZ());
+-			maxX = Math.max(maxX, pos.getX());
+-			maxY = Math.max(maxY, pos.getY());
+-			maxZ = Math.max(maxZ, pos.getZ());
+-		}
+-
+-		List<BlockPos> logs = new ArrayList<>();
+-
+-		for (BlockPos pos : BlockPos.betweenClosed(
+-			new BlockPos(minX - radius, minY - radius, minZ - radius),
+-			new BlockPos(maxX + radius, maxY + radius, maxZ + radius)
+-		)) {
+-			if (level.hasChunkAt(pos) && level.getBlockState(pos).is(BlockTags.LOGS)) {
+-				logs.add(pos.immutable());
+-			}
+-		}
+-
+-		return logs;
+-	}
+-
+-	private static boolean isHeldUp(BlockPos leaf, List<BlockPos> logs, int radius) {
+-		for (BlockPos log : logs) {
+-			int distance = Math.abs(leaf.getX() - log.getX())
+-				+ Math.abs(leaf.getY() - log.getY())
+-				+ Math.abs(leaf.getZ() - log.getZ());
++	/** True for a leaf this walk may take: a real leaf, not player-placed, not held up by another tree. */
++	private static boolean isLooseLeaf(Level level, BlockPos pos, Set<BlockPos> heldUp) {
++		BlockState state = level.getBlockState(pos);
+ 
+-			if (distance <= radius) {
+-				return true;
+-			}
++		if (!isLeaf(state) || isPersistent(state)) {
++			return false;
+ 		}
+ 
+-		return false;
++		return !heldUp.contains(pos);
+ 	}
+ 
+ 	private static boolean breakLeaf(Level level, Player player, BlockPos pos) {
+ 		BlockState state = level.getBlockState(pos);
+ 
+-		if (!isLeaf(state)) {
+-			return false;
+-		}
+-
+-		// Player-placed leaves stay where they are, exactly like vanilla.
+-		if (state.hasProperty(LeavesBlock.PERSISTENT) && state.getValue(LeavesBlock.PERSISTENT)) {
++		if (!isLeaf(state) || isPersistent(state)) {
+ 			return false;
+ 		}
+ 
+@@ -282,4 +355,9 @@ public final class LeafDecayHandler {
+ 	private static boolean isLeaf(BlockState state) {
+ 		return state.is(BlockTags.LEAVES);
+ 	}
++
++	/** Player-placed leaves never decay, and nothing walks through them either. */
++	private static boolean isPersistent(BlockState state) {
++		return state.hasProperty(LeavesBlock.PERSISTENT) && state.getValue(LeavesBlock.PERSISTENT);
++	}
+ }
+diff --git a/src/main/resources/fabric.mod.json b/src/main/resources/fabric.mod.json
+index 2a9406c..a73503c 100644
+--- a/src/main/resources/fabric.mod.json
++++ b/src/main/resources/fabric.mod.json
+@@ -18,6 +18,9 @@
+ 	"entrypoints": {
+ 		"main": [
+ 			"hamadamp4.fastleafdecay.FastLeafDecay"
++		],
++		"client": [
++			"hamadamp4.fastleafdecay.client.FastLeafDecayClient"
+ 		]
+ 	},
+ 	"depends": {
